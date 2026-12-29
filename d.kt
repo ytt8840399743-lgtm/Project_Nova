@@ -32,6 +32,7 @@ class NovaService : AccessibilityService() {
     private var bubble: TextView? = null
     private var panel: View? = null
     private var tts: TextToSpeech? = null
+    private var status: TextView? = null
     @Volatile private var running = false
     private val risky = Regex("send|post|comment|pay|order|buy|delete|भेज", RegexOption.IGNORE_CASE)
 
@@ -42,8 +43,43 @@ class NovaService : AccessibilityService() {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF7C3AED.toInt()) }
             setOnClickListener { if (running) { running = false; toast("Ruk gayi") } else showInput() }
         }
-        wm.addView(bubble, params(150, 150, false).apply { gravity = Gravity.TOP or Gravity.START; x = 16; y = 220 })
+        val size = (56 * resources.displayMetrics.density).toInt()
+        val lp = params(size, size, false).apply { gravity = Gravity.TOP or Gravity.START; x = 0; y = 300 }
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
+        bubble?.setOnTouchListener { v, e ->
+            val dx = (e.rawX - sx).toInt(); val dy = (e.rawY - sy).toInt()
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false }
+                MotionEvent.ACTION_MOVE -> if (moved || kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop) {
+                    moved = true; lp.x = ox + dx; lp.y = oy + dy; wm.updateViewLayout(v, lp)
+                }
+                MotionEvent.ACTION_UP -> if (moved) {
+                    val w = resources.displayMetrics.widthPixels
+                    lp.x = if (lp.x + size / 2 < w / 2) 0 else w - size
+                    wm.updateViewLayout(v, lp)
+                } else v.performClick()
+            }
+            true
+        }
+        wm.addView(bubble, lp)
     }
+
+    private fun setStatus(t: String?) { ui.post {
+        status?.let { wm.removeView(it) }; status = null
+        if (t != null) {
+            val v = TextView(this).apply { text = t; setTextColor(Color.WHITE); setPadding(32, 20, 32, 20); setBackgroundColor(0xDD18181B.toInt()) }
+            val lp = params(-2, -2, false)
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.y = 100
+            wm.addView(v, lp); status = v
+        }
+    } }
+
+    private fun message(t: String) { ui.post { show(false) {
+        addView(TextView(context).apply { text = t; textSize = 16f; setTextColor(Color.WHITE) })
+        button("OK") { hide() }
+    } } }
 
     private fun params(w: Int, h: Int, focus: Boolean) = WindowManager.LayoutParams(
         w, h, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -76,6 +112,11 @@ class NovaService : AccessibilityService() {
     private fun toast(t: String) { ui.post { Toast.makeText(this, t, Toast.LENGTH_LONG).show() } }
 
     private fun start(task: String) {
+        val m = Regex("^(?:open (?:the )?(.+)|(.+?) (?:kholo|khol do|open karo|open kar do))$", RegexOption.IGNORE_CASE).find(task.trim())
+        if (m != null) {
+            val app = m.groupValues[1].ifEmpty { m.groupValues[2] }
+            if (act(JSONObject().put("action", "open").put("app", app), null)) return
+        }
         running = true
         Thread {
             try {
@@ -87,28 +128,28 @@ class NovaService : AccessibilityService() {
                     val nodes = mutableListOf<AccessibilityNodeInfo>()
                     val screen = StringBuilder()
                     read(rootInActiveWindow, nodes, screen)
+                    setStatus("Soch rahi hoon… (step $step)")
                     val reply = ask("Task: $task\nDone so far:\n$history\nScreen:\n${screen.take(8000)}")
                     if (!running) break
                     val a = JSONObject(reply.substring(reply.indexOf('{'), reply.lastIndexOf('}') + 1))
                     if (a.getString("action") == "done") {
                         finished = true
                         val say = a.optString("say")
-                        ui.post { show(false) {
-                            addView(TextView(context).apply { text = say; textSize = 16f; setTextColor(Color.WHITE) })
-                            button("OK") { hide() }
-                        } }
+                        message(say)
                         tts?.speak(say, TextToSpeech.QUEUE_FLUSH, null, "nova")
                         break
                     }
                     val node = nodes.getOrNull(a.optInt("id", -1))
                     val needsOk = a.optBoolean("risky") || (a.getString("action") == "click" && risky.containsMatchIn(name(node)))
                     if (needsOk && !confirm("${a.getString("action")}: ${name(node)}")) break
+                    setStatus("Kar rahi hoon: ${a.getString("action")}")
                     val ok = act(a, node)
                     history.append("$a -> ${if (ok) "ok" else "failed"}\n")
                 }
-                if (running && !finished) toast("Task poora nahi hua")
-            } catch (e: Exception) { toast("Error: ${e.message}") }
+                if (running && !finished) message("Task poora nahi hua")
+            } catch (e: Exception) { message("Error: ${e.message}") }
             running = false
+            setStatus(null)
         }.start()
     }
 
@@ -181,7 +222,7 @@ class NovaService : AccessibilityService() {
         c.setRequestProperty("Authorization", "Bearer " + p.getString("key", ""))
         c.setRequestProperty("Content-Type", "application/json")
         c.outputStream.use { it.write(body.toString().toByteArray()) }
-        if (c.responseCode >= 300) throw Exception("API ${c.responseCode}: key/model check karo")
+        if (c.responseCode >= 300) throw Exception("API ${c.responseCode}: " + (c.errorStream?.bufferedReader()?.readText()?.take(300) ?: ""))
         return JSONObject(c.inputStream.bufferedReader().readText())
             .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
     }
@@ -189,6 +230,6 @@ class NovaService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() { running = false }
     override fun onDestroy() {
-        running = false; hide(); bubble?.let { wm.removeView(it) }; tts?.shutdown(); super.onDestroy()
+        running = false; hide(); status?.let { wm.removeView(it) }; bubble?.let { wm.removeView(it) }; tts?.shutdown(); super.onDestroy()
     }
 }
