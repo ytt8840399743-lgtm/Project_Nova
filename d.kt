@@ -43,6 +43,7 @@ class NovaService : AccessibilityService() {
     private var status: TextView? = null
     private var ear: SpeechRecognizer? = null
     @Volatile private var running = false
+    @Volatile private var job = 0
     private val risky = Regex("send|post|comment|pay|order|buy|delete|भेज", RegexOption.IGNORE_CASE)
 
     override fun onServiceConnected() {
@@ -212,19 +213,20 @@ class NovaService : AccessibilityService() {
             if (act(JSONObject().put("action", "open").put("app", app), null)) return
         }
         running = true
+        val mine = ++job
         Thread {
             try {
                 val history = StringBuilder()
                 var finished = false
                 for (step in 1..15) {
                     Thread.sleep(if (step == 1) 300 else 900)
-                    if (!running) break
+                    if (!running || mine != job) break
                     val nodes = mutableListOf<AccessibilityNodeInfo>()
                     val screen = StringBuilder()
                     read(rootInActiveWindow, nodes, screen)
                     setStatus("Soch rahi hoon… (step $step)")
                     val reply = ask("Task: $task\nDone so far:\n$history\nScreen:\n${screen.take(8000)}")
-                    if (!running) break
+                    if (!running || mine != job) break
                     val a = JSONObject(reply.substring(reply.indexOf('{'), reply.lastIndexOf('}') + 1))
                     if (a.getString("action") == "done") {
                         finished = true
@@ -240,10 +242,9 @@ class NovaService : AccessibilityService() {
                     val ok = act(a, node)
                     history.append("$a -> ${if (ok) "ok" else "failed"}\n")
                 }
-                if (running && !finished) message("Task poora nahi hua")
-            } catch (e: Exception) { message("Error: ${e.message}") }
-            running = false
-            setStatus(null)
+                if (mine == job && running && !finished) message("Task poora nahi hua")
+            } catch (e: Exception) { if (mine == job && running) message("Error: ${e.message}") }
+            if (mine == job) { running = false; setStatus(null) }
         }.start()
     }
 
