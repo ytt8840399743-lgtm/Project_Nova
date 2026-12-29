@@ -2,7 +2,15 @@ package com.nova.ai
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.*
@@ -33,6 +41,7 @@ class NovaService : AccessibilityService() {
     private var panel: View? = null
     private var tts: TextToSpeech? = null
     private var status: TextView? = null
+    private var ear: SpeechRecognizer? = null
     @Volatile private var running = false
     private val risky = Regex("send|post|comment|pay|order|buy|delete|भेज", RegexOption.IGNORE_CASE)
 
@@ -40,7 +49,7 @@ class NovaService : AccessibilityService() {
         tts = TextToSpeech(this) { tts?.language = Locale("hi", "IN") }
         bubble = TextView(this).apply {
             text = "N"; textSize = 22f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF7C3AED.toInt()) }
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFFA855F7.toInt(), 0xFF4F46E5.toInt())).apply { shape = GradientDrawable.OVAL }
             setOnClickListener { if (running) { running = false; toast("Ruk gayi") } else showInput() }
         }
         val size = (56 * resources.displayMetrics.density).toInt()
@@ -56,8 +65,11 @@ class NovaService : AccessibilityService() {
                 }
                 MotionEvent.ACTION_UP -> if (moved) {
                     val w = resources.displayMetrics.widthPixels
-                    lp.x = if (lp.x + size / 2 < w / 2) 0 else w - size
-                    wm.updateViewLayout(v, lp)
+                    ValueAnimator.ofInt(lp.x, if (lp.x + size / 2 < w / 2) 0 else w - size).apply {
+                        setDuration(200)
+                        addUpdateListener { lp.x = it.animatedValue as Int; if (v.isAttachedToWindow) wm.updateViewLayout(v, lp) }
+                        start()
+                    }
                 } else v.performClick()
             }
             true
@@ -65,14 +77,29 @@ class NovaService : AccessibilityService() {
         wm.addView(bubble, lp)
     }
 
+    private var statusText: TextView? = null
+    private var pulse: ObjectAnimator? = null
+
     private fun setStatus(t: String?) { ui.post {
-        status?.let { wm.removeView(it) }; status = null
-        if (t != null) {
-            val v = TextView(this).apply { text = t; setTextColor(Color.WHITE); setPadding(32, 20, 32, 20); setBackgroundColor(0xDD18181B.toInt()) }
-            val lp = params(-2, -2, false)
-            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.y = 100
-            wm.addView(v, lp); status = v
+        if (t == null) {
+            status?.let { (it.parent as? View)?.let { bar -> wm.removeView(bar) } }; status = null; statusText = null
+            pulse?.cancel(); pulse = null; bubble?.alpha = 1f
+        } else {
+            if (statusText == null) {
+                val text = TextView(this).apply { setTextColor(Color.WHITE); textSize = 15f; maxLines = 2 }
+                val bar = LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL; setPadding(40, 12, 16, 12)
+                    background = GradientDrawable().apply { setColor(0xF2191924.toInt()); cornerRadius = 80f }
+                    addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(Button(context).apply { this.text = "Stop"; setOnClickListener { running = false; ear?.cancel(); setStatus(null) } })
+                }
+                wm.addView(bar, params(-1, -2, false).apply { gravity = Gravity.TOP; y = 100 })
+                status = text; statusText = text
+                pulse = ObjectAnimator.ofFloat(bubble, "alpha", 1f, 0.45f).apply {
+                    setDuration(600); repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; start()
+                }
+            }
+            statusText?.text = t
         }
     } }
 
@@ -95,23 +122,90 @@ class NovaService : AccessibilityService() {
         }
         panel = box
         wm.addView(box, params(-1, -2, focus).apply { gravity = Gravity.BOTTOM })
+        box.alpha = 0f; box.translationY = 120f
+        box.animate().alpha(1f).translationY(0f).setDuration(180).start()
     }
 
     private fun hide() { panel?.let { wm.removeView(it) }; panel = null }
 
     private fun LinearLayout.button(t: String, run: () -> Unit) =
-        addView(Button(context).apply { text = t; setOnClickListener { run() } })
+        addView(Button(context).apply {
+            text = t; isAllCaps = false; setTextColor(Color.WHITE); textSize = 16f
+            background = GradientDrawable().apply { setColor(0xFF6D28D9.toInt()); cornerRadius = 60f }
+            setOnClickListener { run() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 20 })
 
     private fun showInput() = show(true) {
         val input = EditText(context).apply { hint = "Nova se kuch bhi kaho"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY) }
         addView(input)
+        button("🎤 Bolo") { listen() }
         button("Go") { val task = input.text.toString(); hide(); if (task.isNotBlank()) start(task) }
         button("Close") { hide() }
+    }
+
+    private fun listen() {
+        hide()
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            return message("Nova app kholo aur 'Mic permission do' dabao")
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return message("Is phone mein speech service nahi mili (Google app check karo)")
+        tts?.stop()
+        ear?.destroy()
+        ear = SpeechRecognizer.createSpeechRecognizer(this)
+        ear?.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { setStatus("🎤 Sun rahi hoon…") }
+            override fun onPartialResults(partial: Bundle?) {
+                partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { setStatus("🎤 $it") }
+            }
+            override fun onResults(results: Bundle?) {
+                setStatus(null)
+                val said = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!said.isNullOrBlank()) start(said)
+            }
+            override fun onError(error: Int) { setStatus(null); message("Sun nahi paayi (code $error). Dobara bolo.") }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rms: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(type: Int, params: Bundle?) {}
+        })
+        val lang = getSharedPreferences("nova", MODE_PRIVATE).getString("lang", "en-IN")
+        ear?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+    }
+
+    // Aam commands bina AI ke, turant
+    private fun quick(task: String): Boolean {
+        val t = task.trim().trimEnd('.', '?', '!').lowercase()
+        val yt = Regex("^(?:youtube (?:par|pe|per) (.+?) (?:search karo|search kar do|dhundo)|search (.+) on youtube)$").find(t)
+        if (yt != null) {
+            val q = yt.groupValues[1].ifEmpty { yt.groupValues[2] }
+            return try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q)))
+                    .setPackage("com.google.android.youtube").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (e: ActivityNotFoundException) { false }
+        }
+        return when (t) {
+            "back", "go back", "peeche jao", "wapas jao" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            "home", "go home", "home par jao" -> performGlobalAction(GLOBAL_ACTION_HOME)
+            "scroll down", "niche scroll karo", "neeche scroll karo", "next short" -> act(JSONObject().put("action", "scroll").put("dir", "down"), null)
+            "scroll up", "upar scroll karo" -> act(JSONObject().put("action", "scroll").put("dir", "up"), null)
+            else -> false
+        }
     }
 
     private fun toast(t: String) { ui.post { Toast.makeText(this, t, Toast.LENGTH_LONG).show() } }
 
     private fun start(task: String) {
+        val p = getSharedPreferences("nova", MODE_PRIVATE)
+        val old = JSONArray(p.getString("history", "[]"))
+        val keep = JSONArray()
+        for (n in maxOf(0, old.length() - 29) until old.length()) keep.put(old.getString(n))
+        p.edit().putString("history", keep.put(task).toString()).apply()
+        if (quick(task)) return
         val m = Regex("^(?:open (?:the )?(.+)|(.+?) (?:kholo|khol do|open karo|open kar do))$", RegexOption.IGNORE_CASE).find(task.trim())
         if (m != null) {
             val app = m.groupValues[1].ifEmpty { m.groupValues[2] }
@@ -123,7 +217,7 @@ class NovaService : AccessibilityService() {
                 val history = StringBuilder()
                 var finished = false
                 for (step in 1..15) {
-                    Thread.sleep(1500)
+                    Thread.sleep(if (step == 1) 300 else 900)
                     if (!running) break
                     val nodes = mutableListOf<AccessibilityNodeInfo>()
                     val screen = StringBuilder()
@@ -230,6 +324,6 @@ class NovaService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() { running = false }
     override fun onDestroy() {
-        running = false; hide(); status?.let { wm.removeView(it) }; bubble?.let { wm.removeView(it) }; tts?.shutdown(); super.onDestroy()
+        running = false; ear?.destroy(); hide(); pulse?.cancel(); status?.let { (it.parent as? View)?.let { bar -> wm.removeView(bar) } }; bubble?.let { wm.removeView(it) }; tts?.shutdown(); super.onDestroy()
     }
 }
