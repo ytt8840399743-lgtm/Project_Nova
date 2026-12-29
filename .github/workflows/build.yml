@@ -1,0 +1,32 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Files ko sahi jagah rakho
+        run: |
+          J=app/src/main/java/com/nova/ai
+          R=app/src/main/res
+          mkdir -p $J $R/xml $R/values
+          cp a.kts app/build.gradle.kts
+          cp b.kts build.gradle.kts
+          cp c.kts settings.gradle.kts
+          cp d.kt $J/NovaService.kt
+          cp g.kt $J/MainActivity.kt
+          cp e.xml $R/xml/nova_service.xml
+          cp f.xml $R/values/strings.xml
+          cp h.xml app/src/main/AndroidManifest.xml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nova-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
