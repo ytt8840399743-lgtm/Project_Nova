@@ -132,9 +132,23 @@ class MainActivity : Activity() {
             }
         })
         box.addView(Button(this).apply {
-            text = "Mic permission do"
-            setOnClickListener { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 1) }
+            text = "Mic, Call, Contacts permission do"
+            setOnClickListener { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CALL_PHONE, android.Manifest.permission.READ_CONTACTS), 1) }
         })
+        box.addView(Switch(this).apply {
+            text = "3D girl (bubble ki jagah)"; setTextColor(Color.WHITE); isChecked = prefs.getBoolean("girl", false)
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("girl", on).apply() }
+        })
+        label("Girl ka size")
+        box.addView(SeekBar(this).apply {
+            max = 140; progress = prefs.getInt("size", 140) - 90
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, user: Boolean) {}
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar) { prefs.edit().putInt("size", s.progress + 90).apply() }
+            })
+        })
+        label("Character by Almighty (almighty.you), CC BY")
         box.addView(Button(this).apply {
             text = "Nova on/off (Accessibility settings)"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -156,7 +170,7 @@ class MainActivity : Activity() {
             addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f)); addView(tabs)
         })
         openSetup = { open(1) }
-        for (i in 0 until box.childCount) (box.getChildAt(i) as? Button)?.apply {
+        for (i in 0 until box.childCount) (box.getChildAt(i) as? Button)?.takeIf { it !is CompoundButton }?.apply {
             isAllCaps = false; setTextColor(Color.WHITE); background = card(0xFF6D28D9.toInt(), 28)
             (layoutParams as LinearLayout.LayoutParams).topMargin = px(12)
         }
