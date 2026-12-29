@@ -18,6 +18,10 @@ jobs:
           cp e.xml $R/xml/nova_service.xml
           cp f.xml $R/values/strings.xml
           cp h.xml app/src/main/AndroidManifest.xml
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: nova-debug-key-v1
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
