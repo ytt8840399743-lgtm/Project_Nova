@@ -97,24 +97,21 @@ class NovaService : AccessibilityService() {
         val isGirl = bubble is WebView
         val width = ((if (isGirl) prefs.getInt("size", 140) else 56) * dens).toInt()
         val height = if (isGirl) width * 2 else width
-        val lp = params(width, height, false).apply { gravity = Gravity.TOP or Gravity.START; x = 0; y = 300 }
+        val lp = params(width, height, false).apply { gravity = Gravity.TOP or Gravity.START; x = prefs.getInt("x", 0); y = prefs.getInt("y", 300) }
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
         bubble?.setOnTouchListener { v, e ->
             val dx = (e.rawX - sx).toInt(); val dy = (e.rawY - sy).toInt()
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false }
-                MotionEvent.ACTION_MOVE -> if (moved || kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop) {
-                    moved = true; lp.x = ox + dx; lp.y = oy + dy; wm.updateViewLayout(v, lp)
+                MotionEvent.ACTION_MOVE -> if (e.pointerCount > 1) {
+                    moved = true; js("spin(" + (e.rawX - sx) / 80 + ")"); sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y
+                } else if (moved || kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop) {
+                    moved = true; js("drag(" + (ox + dx - lp.x) + ")"); lp.x = ox + dx; lp.y = oy + dy; wm.updateViewLayout(v, lp)
                 }
                 MotionEvent.ACTION_UP -> if (moved) {
-                    val w = resources.displayMetrics.widthPixels
-                    ValueAnimator.ofInt(lp.x, if (lp.x + width / 2 < w / 2) 0 else w - width).apply {
-                        setDuration(200)
-                        addUpdateListener { lp.x = it.animatedValue as Int; if (v.isAttachedToWindow) wm.updateViewLayout(v, lp) }
-                        start()
-                    }
-                } else v.performClick()
+                    js("drop()"); prefs.edit().putInt("x", lp.x).putInt("y", lp.y).apply()
+                } else { js("poke()"); v.performClick() }
             }
             true
         }
@@ -552,7 +549,7 @@ class BrowserActivity : Activity() {
     override fun onDestroy() { web.destroy(); super.onDestroy() }
 }
 
-private const val GIRL = """<style>body{margin:0;overflow:hidden;background:transparent;color:#a855f7;font:14px sans-serif}</style><div id=m>Nova aa rahi hai...</div>
+const val GIRL = """<style>body{margin:0;overflow:hidden;background:transparent;color:#a855f7;font:14px sans-serif}</style><div id=m>Nova aa rahi hai...</div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
 <script type=module>
 import * as T from 'three';
@@ -565,11 +562,21 @@ const l=new GLTFLoader();l.register(p=>new VRMLoaderPlugin(p));
 l.load('https://raw.githubusercontent.com/founden-bot/free-vrm-avatars/622c58fffffcdbc94ccfaaf6a450583e2aeecfb3/avatars/singer.vrm',g=>{const v=g.userData.vrm;VRMUtils.rotateVRM0(v);S.add(v.scene);m.remove();
 const bone=n=>v.humanoid.getNormalizedBoneNode(n),z=v.meta.metaVersion==='0'?1.2:-1.2;bone('leftUpperArm').rotation.z=z;bone('rightUpperArm').rotation.z=-z;
 let mood='relaxed',until=0,talk=false,up=false,next=8;const c=new T.Clock(),E=v.expressionManager;
-window.nova={mood:x=>{mood=x;until=c.elapsedTime+8},talk:x=>{talk=x;if(x)up=false},look:x=>{up=x;setTimeout(()=>up=false,6000)}};
+let yaw=0,sway=0,held=false,poked=-9,px=null;const base=v.scene.rotation.y;
+addEventListener('pointerdown',e=>{px=e.clientX;window.nova.poke()});addEventListener('pointerup',()=>px=null);
+addEventListener('pointermove',e=>{if(px!==null){yaw+=(e.clientX-px)/60;px=e.clientX}});
+window.nova={spin:x=>yaw+=x,drag:x=>{held=true;sway=Math.max(-.25,Math.min(.25,sway+x*.002))},drop:()=>held=false,poke:()=>poked=c.elapsedTime,mood:x=>{mood=x;until=c.elapsedTime+8},talk:x=>{talk=x;if(x)up=false},look:x=>{up=x;setTimeout(()=>up=false,6000)}};
 let last=0;(function f(now){requestAnimationFrame(f);if(document.hidden||now-last<33)return;last=now;const d=c.getDelta(),t=c.elapsedTime;
 if(t>next){mood=['happy','relaxed','happy','sad'][Math.random()*3|0];until=t+2.5;next=t+9+Math.random()*9}
 for(const n of ['happy','angry','sad','relaxed']){const w=t<until&&n===mood?.9:0,o=E.getValue(n)||0;E.setValue(n,o+(w-o)*.12)}
 E.setValue('blink',t%4<.14?1:0);E.setValue('aa',talk?Math.abs(Math.sin(t*11))*.7:0);E.setValue('oh',talk?Math.abs(Math.sin(t*7))*.35:0);
 bone('chest').rotation.x=Math.sin(t*1.8)*.025;const h=bone('head');h.rotation.y=Math.sin(t*.6)*.15;h.rotation.z=Math.sin(t*.43)*.05;h.rotation.x=up?.12:0;
+const p=t-poked<1.4,w=(t%14<2.5)&&!held;v.scene.rotation.y=base+yaw;v.scene.position.x=sway*Math.cos(t*9);sway*=.94;
+E.setValue('blinkLeft',p?1:0);if(p||held){E.setValue('oh',held?.8:0);E.setValue('ou',p?.9:0)}else E.setValue('ou',0);
+bone('leftUpperArm').rotation.z=held?z*.2+Math.sin(t*12)*.3:z+Math.sin(t*1.3)*.05;
+bone('rightUpperArm').rotation.z=held?-z*.2+Math.sin(t*12)*.3:w?z*.7:-z+Math.sin(t*1.5)*.05;
+bone('rightLowerArm').rotation.z=w?Math.sin(t*9)*.6+z*.6:0;
+bone('leftUpperLeg').rotation.x=held?Math.sin(t*10)*.4:0;bone('rightUpperLeg').rotation.x=held?-Math.sin(t*10)*.4:0;
+bone('spine').rotation.z=Math.sin(t*.9)*.04+(p?Math.sin(t*18)*.12:0);bone('hips').rotation.y=Math.sin(t*.5)*.1;
 v.update(d);R.render(S,C)})(0)},undefined,()=>m.textContent='Girl load nahi hui: internet check karo');
 </script>"""
