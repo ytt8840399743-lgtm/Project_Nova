@@ -42,10 +42,11 @@ class MainActivity : Activity() {
         val past = page()
         fun label(t: String) { box.text(t, 13f, MUTED) }
         val chat = JSONArray(prefs.getString("chat", "[]"))
-        home.addView(android.webkit.WebView(this).apply {
+        val girlView = android.webkit.WebView(this).apply {
             setBackgroundColor(0); settings.javaScriptEnabled = true
-            loadDataWithBaseURL("https://nova.local/", GIRL, "text/html", "utf-8", null)
-        }, LinearLayout.LayoutParams(-1, 0, 1.1f))
+            loadDataWithBaseURL("https://nova.local/", GIRL.replace("__T__", prefs.getInt("theme", 0).toString()), "text/html", "utf-8", null)
+        }
+        home.addView(girlView, LinearLayout.LayoutParams(-1, 0, 1.1f))
         val msgs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val list = ScrollView(this).apply { addView(msgs) }
         home.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -111,7 +112,7 @@ class MainActivity : Activity() {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("🌸 Cherry Blossom", "🕳 Black Hole", "🌌 Purple Space"))
             setSelection(prefs.getInt("theme", 0))
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, i: Int, id: Long) { prefs.edit().putInt("theme", i).apply(); sky.theme = i }
+                override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, i: Int, id: Long) { if (i != prefs.getInt("theme", 0)) { prefs.edit().putInt("theme", i).apply(); sky.theme = i; girlView.loadDataWithBaseURL("https://nova.local/", GIRL.replace("__T__", i.toString()), "text/html", "utf-8", null) } }
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         })

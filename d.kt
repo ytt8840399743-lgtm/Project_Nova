@@ -78,13 +78,13 @@ class NovaService : AccessibilityService() {
     }
 
     private val prefs by lazy { getSharedPreferences("nova", MODE_PRIVATE) }
-    private val watch = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == "girl" || k == "size") { removeAvatar(); addAvatar() } }
+    private val watch = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == "girl" || k == "size" || k == "theme") { removeAvatar(); addAvatar() } }
     private fun removeAvatar() { pulse?.cancel(); bubble?.let { wm.removeView(it); (it as? WebView)?.destroy() }; bubble = null }
     private fun js(code: String) { ui.post { (bubble as? WebView)?.evaluateJavascript("window.nova && nova." + code, null) } }
 
     private fun girl() = WebView(this).apply {
         setBackgroundColor(0); settings.javaScriptEnabled = true; setOnClickListener { if (running) { running = false; toast("Ruk gayi") } else showInput() }
-        loadDataWithBaseURL("https://nova.local/", GIRL, "text/html", "utf-8", null)
+        loadDataWithBaseURL("https://nova.local/", GIRL.replace("__T__", prefs.getInt("theme", 0).toString()), "text/html", "utf-8", null)
     }
 
     private fun addAvatar() {
@@ -549,7 +549,7 @@ class BrowserActivity : Activity() {
     override fun onDestroy() { web.destroy(); super.onDestroy() }
 }
 
-const val GIRL = """<style>body{margin:0;overflow:hidden;background:transparent;color:#a855f7;font:14px sans-serif}</style><div id=m>Nova aa rahi hai...</div>
+const val GIRL = """<style>canvas{animation:in .6s}@keyframes in{from{opacity:0}}body{margin:0;overflow:hidden;background:transparent;color:#a855f7;font:14px sans-serif}</style><div id=m>Nova aa rahi hai...</div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
 <script type=module>
 import * as T from 'three';
@@ -559,7 +559,8 @@ const R=new T.WebGLRenderer({alpha:true,antialias:true});R.setPixelRatio(deviceP
 const S=new T.Scene(),C=new T.PerspectiveCamera(30,innerWidth/innerHeight,.1,20);C.position.set(0,.82,3.2);
 const L=new T.DirectionalLight(0xffffff,2);L.position.set(1,1,2);S.add(L,new T.AmbientLight(0xffffff,1));
 const l=new GLTFLoader();l.register(p=>new VRMLoaderPlugin(p));
-l.load('https://raw.githubusercontent.com/founden-bot/free-vrm-avatars/622c58fffffcdbc94ccfaaf6a450583e2aeecfb3/avatars/singer.vrm',g=>{const v=g.userData.vrm;VRMUtils.rotateVRM0(v);S.add(v.scene);m.remove();
+const id=['aurelia','valeria','seraphina'][__T__],F='https://raw.githubusercontent.com/founden-bot/free-vrm-avatars/a02cecc6371a8d4c48a72a1633da6e036005568d/avatars/'+['singer','mage','fox'][__T__]+'.vrm';
+const on=g=>{const v=g.userData.vrm;VRMUtils.rotateVRM0(v);S.add(v.scene);m.remove();
 const bone=n=>v.humanoid.getNormalizedBoneNode(n),z=v.meta.metaVersion==='0'?1.2:-1.2;bone('leftUpperArm').rotation.z=z;bone('rightUpperArm').rotation.z=-z;
 let mood='relaxed',until=0,talk=false,up=false,next=8;const c=new T.Clock(),E=v.expressionManager;
 let yaw=0,sway=0,held=false,poked=-9,px=null;const base=v.scene.rotation.y;
@@ -578,5 +579,6 @@ bone('rightUpperArm').rotation.z=held?-z*.2+Math.sin(t*12)*.3:w?z*.7:-z+Math.sin
 bone('rightLowerArm').rotation.z=w?Math.sin(t*9)*.6+z*.6:0;
 bone('leftUpperLeg').rotation.x=held?Math.sin(t*10)*.4:0;bone('rightUpperLeg').rotation.x=held?-Math.sin(t*10)*.4:0;
 bone('spine').rotation.z=Math.sin(t*.9)*.04+(p?Math.sin(t*18)*.12:0);bone('hips').rotation.y=Math.sin(t*.5)*.1;
-v.update(d);R.render(S,C)})(0)},undefined,()=>m.textContent='Girl load nahi hui: internet check karo');
+v.update(d);R.render(S,C)})(0)};
+l.load('https://raw.githubusercontent.com/ytt8840399743-lgtm/Project_Nova/main/'+id+'.vrm',on,undefined,()=>l.load(F,on,undefined,()=>m.textContent='Girl load nahi hui: internet check karo'));
 </script>"""

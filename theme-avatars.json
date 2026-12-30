@@ -1,0 +1,52 @@
+{
+ "themes": {
+  "sakura_night": {
+   "avatar": "aurelia",
+   "file": "aurelia.vrm",
+   "fallbackUrl": "https://raw.githubusercontent.com/founden-bot/free-vrm-avatars/a02cecc6371a8d4c48a72a1633da6e036005568d/avatars/singer.vrm",
+   "accent": "#f472b6",
+   "appThemeIndex": 0,
+   "idle": "breathe",
+   "gesture": "wave"
+  },
+  "cobalt_eclipse": {
+   "avatar": "valeria",
+   "file": "valeria.vrm",
+   "fallbackUrl": "https://raw.githubusercontent.com/founden-bot/free-vrm-avatars/a02cecc6371a8d4c48a72a1633da6e036005568d/avatars/mage.vrm",
+   "accent": "#38bdf8",
+   "appThemeIndex": 1,
+   "idle": "breathe",
+   "gesture": "wave"
+  },
+  "cosmic_violet": {
+   "avatar": "seraphina",
+   "file": "seraphina.vrm",
+   "fallbackUrl": "https://raw.githubusercontent.com/founden-bot/free-vrm-avatars/a02cecc6371a8d4c48a72a1633da6e036005568d/avatars/fox.vrm",
+   "accent": "#a855f7",
+   "appThemeIndex": 2,
+   "idle": "breathe",
+   "gesture": "wave"
+  }
+ },
+ "expressionFallback": {
+  "joy": [
+   "happy",
+   "relaxed"
+  ],
+  "sorrow": [
+   "sad",
+   "relaxed"
+  ],
+  "fun": [
+   "relaxed",
+   "happy"
+  ],
+  "angry": [
+   "angry"
+  ],
+  "surprised": [
+   "surprised",
+   "oh"
+  ]
+ }
+}

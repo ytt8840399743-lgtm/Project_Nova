@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nova avatars</title>
+<style>body{margin:0;background:#0b0b12;color:#fff;font:14px sans-serif;text-align:center}canvas{width:100%;height:62vh}button{margin:4px;padding:10px;border:0;border-radius:20px;background:#6d28d9;color:#fff}label{display:inline-block;margin:4px}input{width:90px}</style>
+<canvas id="c"></canvas><div id="themes"></div><div id="moods"></div><div id="lips"></div><p id="msg"></p>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.3.0/lib/three-vrm.module.min.js"}}</script>
+<script type="module">
+import {AvatarThemeSwitcher} from './avatarThemeSwitcher.js';
+const config = await (await fetch('theme-avatars.json')).json();
+const s = new AvatarThemeSwitcher(c, config);
+const button = (box, text, run) => { const b = document.createElement('button'); b.textContent = text; b.onclick = run; box.append(b); };
+const load = id => { msg.textContent = 'Loading…'; s.setTheme(id).then(() => msg.textContent = config.themes[id].avatar, e => msg.textContent = e.message); };
+for (const id in config.themes) button(themes, id.replace('_', ' '), () => load(id));
+for (const m of ['joy','angry','sorrow','fun','neutral']) button(moods, m, () => s.setMood(m));
+button(moods, 'wave', () => s.gesture());
+for (const v of 'aiueo') { const l = document.createElement('label'); l.textContent = v.toUpperCase() + ' '; const r = document.createElement('input'); r.type = 'range'; r.max = 1; r.step = .05; r.value = 0; r.oninput = () => s.setViseme(v, +r.value); l.append(r); lips.append(l); }
+load('cosmic_violet');
+</script>
