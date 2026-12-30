@@ -1,0 +1,16 @@
+name: Build Avatars
+on: [push, workflow_dispatch]
+jobs:
+  avatars:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 validate.py
+      - run: cp preview.html avatarThemeSwitcher.js theme-avatars.json CREDITS.md VALIDATION_REPORT.md dist/
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-avatars
+          path: |
+            dist/
+            VALIDATION_REPORT.md
