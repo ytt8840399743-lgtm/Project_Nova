@@ -59,6 +59,15 @@ class MainActivity : Activity() {
             text = t; textSize = 15f; setTextColor(Color.WHITE); setTextIsSelectable(true); setPadding(dp(14), dp(10), dp(14), dp(10))
             background = card(if (mine) 0xFF1D4ED8.toInt() else 0xFF182033.toInt()); add(this, mine)
         }
+        fun actions(mine: Boolean, vararg items: Pair<String, () -> Unit>) {
+            val row = LinearLayout(this)
+            for ((name, run) in items) row.addView(label(name, 13f).apply { setTextColor(blue); setPadding(dp(8), dp(4), dp(8), dp(4)); setOnClickListener { run() } })
+            add(row, mine)
+        }
+        fun copy(t: String) {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Nova", t))
+            Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+        }
         // Wikipedia se free images, source link ke saath
         fun pictures(topic: String) = Thread {
             try {
@@ -76,37 +85,62 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) { }
         }.start()
-        for (i in 0 until chat.length()) chat.getJSONObject(i).let { bubble(it.getString("role") == "user", it.getString("content")) }
         val input = EditText(this).apply { hint = "Ask Nova"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); maxLines = 4 }
+        box0 = input
         var busy = false
-        fun send() {
-            val q = input.text.toString().trim()
-            if (q.isEmpty() || busy) return
-            busy = true; input.setText("")
-            chat.put(JSONObject().put("role", "user").put("content", q)); bubble(true, q)
+        var render: () -> Unit = {}
+        fun answer() {
+            busy = true
             val wait = bubble(false, "Thinking…")
             val all = JSONArray().put(JSONObject().put("role", "system").put("content",
-                "You are Nova, a warm assistant. Reply in the user's language and script, naturally, and end with one short follow-up offer. If pictures would help, add a last line: IMG: <English topic>"))
+                "You are Nova, a warm research assistant. Reply in the user's language and script, clearly and naturally, and end with one short follow-up offer. If pictures would help, add a last line: IMG: <English topic>"))
             for (i in maxOf(0, chat.length() - 12) until chat.length()) all.put(chat.get(i))
-            val body = JSONObject().put("model", prefs.getString("model", "openrouter/auto")).put("messages", all).toString()
             Thread {
                 try {
-                    val reply = JSONObject(call(bases[prefs.getInt("provider", 0)] + "/chat/completions", body))
-                        .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    val reply = Keys.use(prefs) { slot ->
+                        val body = JSONObject().put("model", slot.model).put("messages", all).toString()
+                        JSONObject(call(bases[slot.provider] + "/chat/completions", body, slot.key))
+                            .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    }
                     val topic = Regex("IMG:\\s*(.+)").find(reply)?.groupValues?.get(1)
-                    val answer = reply.replace(Regex("IMG:.*"), "").trim()
+                    val clean = reply.replace(Regex("IMG:.*"), "").trim()
                     runOnUiThread {
-                        busy = false; wait.text = answer
-                        chat.put(JSONObject().put("role", "assistant").put("content", answer))
+                        busy = false
+                        chat.put(JSONObject().put("role", "assistant").put("content", clean))
                         prefs.edit().putString("chat", chat.toString()).apply()
-                        if (topic != null) pictures(topic.trim())
+                        render(); if (topic != null) pictures(topic.trim())
                     }
                 } catch (e: Exception) { runOnUiThread { busy = false; wait.text = "Error: ${e.message}" } }
             }.start()
         }
+        fun trim(from: Int) { while (chat.length() > from) chat.remove(chat.length() - 1) }
+        render = {
+            msgs.removeAllViews()
+            for (i in 0 until chat.length()) {
+                val m = chat.getJSONObject(i); val t = m.getString("content"); val mine = m.getString("role") == "user"
+                bubble(mine, t)
+                if (mine) actions(true, "✎ Edit" to { if (!busy) { input.setText(t); trim(i); render() } }, "⧉ Copy" to { copy(t) })
+                else actions(false, "↻ Regenerate" to { if (!busy) { trim(i); render(); answer() } },
+                    "🔊 Read" to { NovaService.instance?.speak(t) ?: Toast.makeText(this, "Turn Nova service on", Toast.LENGTH_SHORT).show() }, "⧉ Copy" to { copy(t) })
+            }
+        }
+        render()
+        fun send() {
+            val q = input.text.toString().trim()
+            if (q.isEmpty() || busy) return
+            input.setText("")
+            chat.put(JSONObject().put("role", "user").put("content", q)); render(); answer()
+        }
         home.addView(LinearLayout(this).apply {
             background = card(0xFF182033.toInt()); setPadding(dp(10), 0, dp(6), 0)
             addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(label("🎤", 20f).apply { setPadding(dp(8), dp(10), dp(8), dp(10)); setOnClickListener {
+                try {
+                    startActivityForResult(Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, "free_form")
+                        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, prefs.getString("lang", "en-IN")), 7)
+                } catch (e: android.content.ActivityNotFoundException) { Toast.makeText(context, "Speech service not found", Toast.LENGTH_SHORT).show() }
+            } })
             addView(label("➤", 22f).apply { setTextColor(blue); setPadding(dp(12), dp(10), dp(12), dp(10)); setOnClickListener { send() } })
         })
 
@@ -144,6 +178,30 @@ class MainActivity : Activity() {
                 } catch (e: Exception) { runOnUiThread { AlertDialog.Builder(this).setMessage("Error: ${e.message}").show() } }
             }.start()
         })
+        val langs = listOf("en-IN", "hi-IN")
+        box.addView(label("Speaking language"))
+        box.addView(Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("Hinglish / English", "Hindi"))
+            setSelection(maxOf(0, langs.indexOf(prefs.getString("lang", "en-IN"))))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) { prefs.edit().putString("lang", langs[i]).apply() }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        })
+        for (n in 1..2) {
+            box.addView(label("Backup key $n (used automatically if the one above fails)", 16f))
+            val who = Spinner(this).apply {
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("OpenRouter", "Gemini", "Grok"))
+                setSelection(prefs.getInt("provider$n", 0))
+            }
+            val k = EditText(this).apply { hint = "API key"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(prefs.getString("key$n", "")) }
+            val m = EditText(this).apply { hint = "Model"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); setSingleLine(); setText(prefs.getString("model$n", "")) }
+            box.addView(who); box.addView(k); box.addView(m)
+            box.addView(button("Save backup $n") {
+                prefs.edit().putInt("provider$n", who.selectedItemPosition).putString("key$n", k.text.toString().trim()).putString("model$n", m.text.toString().trim()).apply()
+                Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+            })
+        }
         box.addView(button("Nova on/off (Accessibility)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         box.addView(button("Allow mic, calls and contacts") {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CALL_PHONE, android.Manifest.permission.READ_CONTACTS), 1)
@@ -174,10 +232,16 @@ class MainActivity : Activity() {
 
     private fun fetch(u: String) = URL(u).openConnection().apply { setRequestProperty("User-Agent", "NovaApp/1.0 (Android)") }.getInputStream()
 
-    private fun call(url: String, body: String?): String {
+    private var box0: EditText? = null
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        if (code == 7) data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { box0?.append(it) }
+    }
+
+    private fun call(url: String, body: String?, key: String = prefs.getString("key", "").orEmpty()): String {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 20000; c.readTimeout = 45000
-        c.setRequestProperty("Authorization", "Bearer " + prefs.getString("key", ""))
+        c.setRequestProperty("Authorization", "Bearer " + key)
         if (body != null) { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write(body.toByteArray()) } }
         if (c.responseCode >= 300) throw Exception("API ${c.responseCode}: " + (c.errorStream?.bufferedReader()?.readText()?.take(200) ?: ""))
         return c.inputStream.bufferedReader().readText()
