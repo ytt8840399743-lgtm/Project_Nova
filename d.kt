@@ -62,7 +62,7 @@ class NovaService : AccessibilityService() {
     companion object {
         @Volatile var instance: NovaService? = null
         var appOpen = false
-        fun inApp(open: Boolean) { appOpen = open; instance?.let { it.bubble?.visibility = if (open) View.GONE else View.VISIBLE; if (open) it.endLive() } }
+        fun inApp(open: Boolean) { appOpen = false }
     }
     private val ui = Handler(Looper.getMainLooper())
     private val wm by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
@@ -320,7 +320,7 @@ class NovaService : AccessibilityService() {
     fun startLive() {
         live = true; muted = false; caption = "I'm listening"; showLive()
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return say("Open Nova and allow the microphone.")
-        ui.removeCallbacks(listener); ui.post(listener)
+        say("Tap Mic and speak")
     }
 
     private var ear: SpeechRecognizer? = null
@@ -372,25 +372,39 @@ class NovaService : AccessibilityService() {
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
     }
 
-    fun endLive() { live = false; ui.removeCallbacks(listener); stopEar(); watching = false; speaking = false; tts?.stop(); Orb.level = 0f; captionView = null; ui.post { hide() } }
+    fun task(t: String) = start(t)
+    private var voice: Voice? = null
+    private var draft = ""
+    fun endLive() { voice?.stop(); voice = null; draft = ""; live = false; ui.removeCallbacks(listener); stopEar(); watching = false; speaking = false; tts?.stop(); Orb.level = 0f; captionView = null; ui.post { hide() } }
 
     private fun say(t: String) { caption = t; ui.post { captionView?.text = t } }
 
     private fun showLive(): Unit = show(false) {
-        addView(Orb(context), LinearLayout.LayoutParams(-1, (130 * resources.displayMetrics.density).toInt()))
-        addView(TextView(context).apply { text = caption; textSize = 16f; maxLines = 6; gravity = Gravity.CENTER; setTextColor(Color.WHITE); movementMethod = ScrollingMovementMethod(); captionView = this })
+        val mic = MicBar(context, Color.WHITE)
+        mic.text.text = caption; captionView = mic.text
+        addView(mic)
         val row = LinearLayout(context)
-        fun key(t: String, run: (TextView) -> Unit) = row.addView(TextView(context).apply {
+        fun key(t: String, color: Int, run: (TextView) -> Unit) = row.addView(TextView(context).apply {
             text = t; textSize = 13f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); setPadding(0, 30, 0, 30)
-            background = GradientDrawable().apply { setColor(if (t == "✕ End") 0xFFDC2626.toInt() else 0x33FFFFFF); cornerRadius = 60f }
+            background = GradientDrawable().apply { setColor(color); cornerRadius = 60f }
             setOnClickListener { run(this) }
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8, 24, 8, 0) })
-        key(if (muted) "Unmute" else "🎙 Mute") { muted = !muted; it.text = if (muted) "Unmute" else "🎙 Mute" }
-        key(if (watching) "Screen on" else "🖥 Screen") {
-            if (Build.VERSION.SDK_INT < 30) say("Screen view needs Android 11+") else { watching = !watching; it.text = if (watching) "Screen on" else "🖥 Screen" }
+        val grey = 0x33FFFFFF
+        key(if (muted) "Unmute" else "🔊 Mute", grey) { muted = !muted; if (muted) { speaking = false; tts?.stop() }; it.text = if (muted) "Unmute" else "🔊 Mute" }
+        key("🎙 Mic", grey) { b ->
+            if (voice != null) { draft = voice?.stop().orEmpty(); voice = null; b.text = "🎙 Mic" }
+            else {
+                speaking = false; tts?.stop(); b.text = "■ Mic off"
+                val v = Voice(this@NovaService, mic) { msg -> say(msg); voice = null; b.text = "🎙 Mic" }
+                voice = v; v.start(draft)
+            }
         }
-        key("＋ Add") { showType() }
-        key("✕ End") { running = false; tts?.stop(); endLive() }
+        key("➤ Send", 0xFF2563EB.toInt()) {
+            val heard = voice?.stop() ?: draft
+            voice = null; draft = ""
+            if (heard.isBlank()) say("Nothing to send. Tap Mic and speak.") else { say(heard); start(heard); ui.post { if (!running) showLive() } }
+        }
+        key("✕ End", 0xFFDC2626.toInt()) { running = false; tts?.stop(); endLive() }
         addView(row)
     }
 
@@ -415,6 +429,7 @@ class NovaService : AccessibilityService() {
     // Gemini ki natural awaaz; na chale to phone ki awaaz
     fun speak(text: String) {
         val clean = text.replace(Regex("https?://\\S+"), "")
+        if (muted) return
         speaking = true
         ui.post { if (listening) stopEar() }
         Thread {
@@ -702,5 +717,83 @@ object Keys {
             try { return run(slot).also { p.edit().putInt("active", slot.n).apply() } } catch (e: Exception) { last = e }
         }
         throw Exception("All API keys failed. " + last?.message?.take(150))
+    }
+}
+
+// Mic sirf button dabane par; chuppi ke baad chup-chaap dobara shuru, beep mute
+class Voice(private val context: android.content.Context, private val bar: MicBar, private val failed: (String) -> Unit) {
+    private var ear: SpeechRecognizer? = null
+    private var on = false
+    private var base = ""
+    private var fails = 0
+    private val audio = context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+    private fun beep(mute: Boolean) = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM).forEach {
+        try { audio.adjustStreamVolume(it, if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0) } catch (e: SecurityException) { }
+    }
+    fun start(before: String) {
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return failed("Allow the microphone in Settings")
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) return failed("Speech service not found. Enable the Google app.")
+        on = true; base = before; bar.text.text = "Listening…"; bar.wave.active = true; beep(true)
+        val r = SpeechRecognizer.createSpeechRecognizer(context); ear = r
+        val lang = context.getSharedPreferences("nova", 0).getString("lang", "en-IN")
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L)
+        var partialText = ""
+        fun first(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+        fun again() { bar.postDelayed({ if (on && ear === r) r.startListening(intent) }, 100) }
+        fun keep(t: String) { base = "$base $t".trim(); partialText = ""; if (base.isNotEmpty()) bar.text.text = base }
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onPartialResults(p: Bundle?) { val t = first(p); if (t.isNotBlank()) { partialText = t; bar.text.text = "$base $t".trim() } }
+            override fun onResults(b: Bundle?) { fails = 0; keep(first(b).ifBlank { partialText }); again() }
+            override fun onError(error: Int) {
+                keep(partialText)
+                val quiet = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                if (quiet || ++fails < 3) again() else { stop(); failed("Mic error $error") }
+            }
+            override fun onRmsChanged(rms: Float) { bar.wave.level = (rms / 10f).coerceIn(0f, 1f) }
+            override fun onReadyForSpeech(p: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(t: Int, p: Bundle?) {}
+        })
+        r.startListening(intent)
+    }
+    fun stop(): String {
+        val heard = bar.text.text.toString().takeIf { it != "Listening…" }.orEmpty()
+        if (on) { on = false; beep(false) }
+        ear?.destroy(); ear = null; bar.wave.active = false
+        return heard
+    }
+}
+
+// Live text aur uske neeche chhota orb + awaaz ki lines
+class MicBar(context: android.content.Context, color: Int) : LinearLayout(context) {
+    val text = TextView(context).apply { textSize = 16f; setTextColor(color); maxLines = 4; gravity = Gravity.CENTER }
+    val wave = Wave(context)
+    init {
+        orientation = VERTICAL
+        addView(text, LayoutParams(-1, -2))
+        val d = resources.displayMetrics.density
+        val row = LinearLayout(context)
+        row.addView(Orb(context), LayoutParams((36 * d).toInt(), (36 * d).toInt()))
+        row.addView(wave, LayoutParams(0, (36 * d).toInt(), 1f))
+        addView(row, LayoutParams(-1, -2))
+    }
+}
+
+class Wave(context: android.content.Context) : View(context) {
+    var level = 0f
+    var active = false
+    private val past = FloatArray(40)
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF38BDF8.toInt(); strokeCap = Paint.Cap.ROUND; strokeWidth = 6f }
+    override fun onDraw(c: Canvas) {
+        System.arraycopy(past, 1, past, 0, past.size - 1)
+        past[past.size - 1] = if (active) level else 0f
+        val step = width / past.size.toFloat()
+        past.forEachIndexed { i, v -> val h = 2f + v * height * .45f; c.drawLine(step * (i + .5f), height / 2f - h, step * (i + .5f), height / 2f + h, p) }
+        postInvalidateDelayed(50)
     }
 }
