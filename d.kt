@@ -392,7 +392,7 @@ class NovaService : AccessibilityService() {
         val grey = 0x33FFFFFF
         key(if (muted) "Unmute" else "🔊 Mute", grey) { muted = !muted; if (muted) { speaking = false; tts?.stop() }; it.text = if (muted) "Unmute" else "🔊 Mute" }
         key("🎙 Mic", grey) { b ->
-            if (voice != null) { draft = voice?.stop().orEmpty(); voice = null; b.text = "🎙 Mic" }
+            if (voice != null) { voice?.stop { draft = it }; voice = null; b.text = "🎙 Mic" }
             else {
                 speaking = false; tts?.stop(); b.text = "■ Mic off"
                 val v = Voice(this@NovaService, mic) { msg -> say(msg); voice = null; b.text = "🎙 Mic" }
@@ -400,9 +400,9 @@ class NovaService : AccessibilityService() {
             }
         }
         key("➤ Send", 0xFF2563EB.toInt()) {
-            val heard = voice?.stop() ?: draft
-            voice = null; draft = ""
-            if (heard.isBlank()) say("Nothing to send. Tap Mic and speak.") else { say(heard); start(heard); ui.post { if (!running) showLive() } }
+            fun go(heard: String) { draft = ""; if (heard.isBlank()) say("Nothing to send. Tap Mic and speak.") else { say(heard); start(heard); ui.post { if (!running && live) showLive() } } }
+            val v = voice; voice = null
+            if (v != null) v.stop { go(it) } else go(draft)
         }
         key("✕ End", 0xFFDC2626.toInt()) { running = false; tts?.stop(); endLive() }
         addView(row)
@@ -427,41 +427,59 @@ class NovaService : AccessibilityService() {
     }
 
     // Gemini ki natural awaaz; na chale to phone ki awaaz
+    @Volatile private var turn = 0
+    fun isSpeaking() = speaking
+    fun stopSpeaking() { turn++; speaking = false; tts?.stop() }
     fun speak(text: String) {
-        val clean = text.replace(Regex("https?://\\S+"), "")
+        stopSpeaking()
         if (muted) return
+        val mine = turn
+        val clean = text.replace(Regex("https?://\\S+|[*#_`]"), "")
         speaking = true
-        ui.post { if (listening) stopEar() }
         Thread {
-            try {
-                if (Keys.all(prefs).none { it.provider == 1 }) throw Exception("phone voice")
-                val name = prefs.getString("voice", "Kore")
-                fun ask(voice: JSONObject) = gemini("gemini-3.8-flash-lite-tts", JSONObject()
-                    .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", clean)))))
-                    .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO")).put("speechConfig", JSONObject().put("voiceConfig", voice))))
-                val part = try { ask(JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", name))) }
-                    catch (e: Exception) { ask(JSONObject().put("voice", name)) }
-                var pcm = Base64.decode(part.getJSONObject("inlineData").getString("data"), Base64.DEFAULT)
-                if (pcm.size > 44 && String(pcm, 0, 4) == "RIFF") pcm = pcm.copyOfRange(44, pcm.size)
-                val track = AudioTrack(AudioManager.STREAM_MUSIC, 24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, pcm.size, AudioTrack.MODE_STATIC)
-                track.write(pcm, 0, pcm.size); track.play()
-                val total = pcm.size / 2
-                while (speaking && track.playbackHeadPosition < total) {
-                    val i = (track.playbackHeadPosition * 2).coerceIn(0, pcm.size - 2)
-                    Orb.level = (kotlin.math.abs(((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 255))) / 8000f).coerceAtMost(1f)
-                    Thread.sleep(50)
-                }
-                track.release()
-            } catch (e: Exception) {
-                ui.post { tts?.language = Locale(if (clean.any { it in '\u0900'..'\u097F' }) "hi" else "en", "IN"); tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "nova") }
-                Thread.sleep(500)
-                while (speaking && tts?.isSpeaking == true) { Orb.level = .3f + Math.random().toFloat() * .5f; Thread.sleep(120) }
+            val parts = mutableListOf<String>()
+            for (x in clean.split(Regex("(?<=[.!?।])\\s+"))) if (parts.isNotEmpty() && parts.last().length + x.length < 160) parts[parts.size - 1] += " $x" else parts.add(x)
+            val key = Keys.all(prefs).firstOrNull { it.provider == 1 }?.key
+            val name = prefs.getString("voice", "Kore")
+            fun audioFor(t: String): ByteArray {
+                var error: Exception? = null
+                for (model in listOf("gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts")) try {
+                    val part = Gemini.call(key ?: throw Exception("no Gemini key"), model, JSONObject()
+                        .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "Say calmly and warmly, like a professional assistant: $t")))))
+                        .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
+                            .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", name))))))
+                    var pcm = Base64.decode(part.getJSONObject("inlineData").getString("data"), Base64.DEFAULT)
+                    if (pcm.size > 44 && String(pcm, 0, 4) == "RIFF") pcm = pcm.copyOfRange(44, pcm.size)
+                    return pcm
+                } catch (e: Exception) { error = e }
+                throw error!!
             }
-            speaking = false; Orb.level = 0f
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+            var from = 0
+            try {
+                var next = pool.submit<ByteArray> { audioFor(parts[0]) }
+                while (from < parts.size && mine == turn) {
+                    val pcm = next.get()
+                    if (from + 1 < parts.size) { val t = parts[from + 1]; next = pool.submit<ByteArray> { audioFor(t) } }
+                    if (mine != turn) break
+                    val track = AudioTrack(AudioManager.STREAM_MUSIC, 24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, pcm.size, AudioTrack.MODE_STATIC)
+                    track.write(pcm, 0, pcm.size); track.play()
+                    while (mine == turn && track.playbackHeadPosition < pcm.size / 2) { Orb.level = .3f + Math.random().toFloat() * .5f; Thread.sleep(60) }
+                    track.release(); from++
+                }
+            } catch (e: Exception) {
+                if (mine == turn) {
+                    toast("Phone voice used: ${e.cause?.message ?: e.message}")
+                    ui.post { tts?.language = Locale(if (clean.any { it in '\u0900'..'\u097F' }) "hi" else "en", "IN"); tts?.speak(parts.drop(from).joinToString(" "), TextToSpeech.QUEUE_FLUSH, null, "nova") }
+                    Thread.sleep(600)
+                    while (mine == turn && tts?.isSpeaking == true) Thread.sleep(150)
+                }
+            }
+            pool.shutdown()
+            if (mine == turn) { speaking = false; Orb.level = 0f }
         }.start()
     }
 
-    // Aam commands bina AI ke, turant
     private fun quick(task: String): Boolean {
         val t = task.trim().trimEnd('.', '?', '!').lowercase()
         val yt = Regex("^(?:youtube (?:par|pe|per) (.+?) (?:search karo|search kar do|dhundo)|search (.+) on youtube|(?:open youtube and search|youtube kholo (?:aur|or) search karo) (.+)|youtube kholo (?:aur|or) (.+?) search karo)$").find(t)
@@ -485,6 +503,14 @@ class NovaService : AccessibilityService() {
     private fun toast(t: String) { ui.post { Toast.makeText(this, t, Toast.LENGTH_LONG).show() } }
 
     private fun start(task: String) {
+        if (SixEyes.open && SixEyes.command(task) == null) {
+            startActivity(Intent(this, MainActivity::class.java).putExtra("q", task).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            return
+        }
+        SixEyes.command(task)?.let { open ->
+            startActivity(Intent(this, MainActivity::class.java).putExtra("six", open).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            return
+        }
         if (live) { panel?.visibility = View.GONE; ui.postDelayed({ if (!running) panel?.visibility = View.VISIBLE }, 900) }
         val p = getSharedPreferences("nova", MODE_PRIVATE)
         val old = JSONArray(p.getString("history", "[]"))
@@ -720,52 +746,73 @@ object Keys {
     }
 }
 
-// Mic sirf button dabane par; chuppi ke baad chup-chaap dobara shuru, beep mute
+// Ek hi AudioRecord, button se band hone tak: on/off nahi. Har vaakya Gemini likhta hai.
 class Voice(private val context: android.content.Context, private val bar: MicBar, private val failed: (String) -> Unit) {
-    private var ear: SpeechRecognizer? = null
-    private var on = false
-    private var base = ""
-    private var fails = 0
-    private val audio = context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
-    private fun beep(mute: Boolean) = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM).forEach {
-        try { audio.adjustStreamVolume(it, if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0) } catch (e: SecurityException) { }
-    }
+    @Volatile private var on = false
+    private var thread: Thread? = null
+    @Volatile private var text = ""
+    private var done: ((String) -> Unit)? = null
+    private val ui = Handler(Looper.getMainLooper())
     fun start(before: String) {
         if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return failed("Allow the microphone in Settings")
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) return failed("Speech service not found. Enable the Google app.")
-        on = true; base = before; bar.text.text = "Listening…"; bar.wave.active = true; beep(true)
-        val r = SpeechRecognizer.createSpeechRecognizer(context); ear = r
-        val lang = context.getSharedPreferences("nova", 0).getString("lang", "en-IN")
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L)
-        var partialText = ""
-        fun first(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-        fun again() { bar.postDelayed({ if (on && ear === r) r.startListening(intent) }, 100) }
-        fun keep(t: String) { base = "$base $t".trim(); partialText = ""; if (base.isNotEmpty()) bar.text.text = base }
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onPartialResults(p: Bundle?) { val t = first(p); if (t.isNotBlank()) { partialText = t; bar.text.text = "$base $t".trim() } }
-            override fun onResults(b: Bundle?) { fails = 0; keep(first(b).ifBlank { partialText }); again() }
-            override fun onError(error: Int) {
-                keep(partialText)
-                val quiet = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                if (quiet || ++fails < 3) again() else { stop(); failed("Mic error $error") }
-            }
-            override fun onRmsChanged(rms: Float) { bar.wave.level = (rms / 10f).coerceIn(0f, 1f) }
-            override fun onReadyForSpeech(p: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(t: Int, p: Bundle?) {}
-        })
-        r.startListening(intent)
+        val prefs = context.getSharedPreferences("nova", 0)
+        val slot = Keys.all(prefs).firstOrNull { it.provider == 1 } ?: return failed("Add a Gemini key in Settings for voice")
+        on = true; text = before; bar.text.text = before.ifEmpty { "Listening…" }; bar.wave.active = true
+        val queue = java.util.concurrent.Executors.newSingleThreadExecutor()
+        fun write(pcm: ByteArray) { queue.execute {
+            try {
+                val part = Gemini.call(slot.key, slot.model, JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", JSONArray()
+                    .put(JSONObject().put("text", "Transcribe the speech exactly, in the language spoken. Words only. If there is no speech, reply with nothing."))
+                    .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "audio/wav").put("data", Base64.encodeToString(Gemini.wav(pcm, 16000), Base64.NO_WRAP))))))))
+                val heard = part.optString("text").trim()
+                if (heard.isNotEmpty()) { text = "$text $heard".trim(); ui.post { bar.text.text = text } }
+            } catch (e: Exception) { ui.post { bar.text.text = "$text (${e.message})".trim() } }
+        } }
+        thread = Thread {
+            val rec = AudioRecord(MediaRecorder.AudioSource.MIC, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 32000)
+            val out = ByteArrayOutputStream(); val chunk = ByteArray(3200)
+            var noise = 200.0; var spoke = false; var quiet = 0
+            try {
+                rec.startRecording()
+                while (on) {
+                    val n = rec.read(chunk, 0, chunk.size)
+                    if (n <= 0) break
+                    var sum = 0.0
+                    for (i in 0 until n - 1 step 2) { val v = ((chunk[i + 1].toInt() shl 8) or (chunk[i].toInt() and 255)).toDouble(); sum += v * v }
+                    val rms = kotlin.math.sqrt(sum / (n / 2))
+                    bar.wave.level = (rms / 3000).toFloat().coerceAtMost(1f); Orb.level = bar.wave.level
+                    out.write(chunk, 0, n)
+                    if (rms > maxOf(150.0, noise * 2.5)) { spoke = true; quiet = 0 } else { quiet++; noise = noise * .95 + rms * .05 }
+                    if ((spoke && quiet >= 10) || out.size() > 640000) { write(out.toByteArray()); out.reset(); spoke = false; quiet = 0 }
+                }
+            } finally { rec.release(); Orb.level = 0f }
+            // bacha hua hissa hamesha bhejo, taaki dheemi awaaz na chhoote
+            if (out.size() > 12000) write(out.toByteArray())
+            queue.shutdown(); queue.awaitTermination(30, TimeUnit.SECONDS)
+            ui.post { done?.invoke(text); done = null }
+        }.also { it.start() }
     }
-    fun stop(): String {
-        val heard = bar.text.text.toString().takeIf { it != "Listening…" }.orEmpty()
-        if (on) { on = false; beep(false) }
-        ear?.destroy(); ear = null; bar.wave.active = false
-        return heard
+    fun stop(after: ((String) -> Unit)? = null) {
+        done = after; bar.wave.active = false
+        if (on && thread?.isAlive == true) { on = false; if (after != null) bar.text.text = "$text …".trim() } else { on = false; after?.invoke(text); done = null }
+    }
+}
+
+object Gemini {
+    fun call(key: String, model: String, body: JSONObject): JSONObject {
+        val c = URL("https://generativelanguage.googleapis.com/v1beta/models/${model.removePrefix("models/")}:generateContent").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 40000
+        c.setRequestProperty("x-goog-api-key", key); c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        if (c.responseCode >= 300) throw Exception("API ${c.responseCode}")
+        return JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("candidates").getJSONObject(0)
+            .optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0) ?: JSONObject()
+    }
+    fun wav(pcm: ByteArray, rate: Int): ByteArray {
+        val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        h.put("RIFF".toByteArray()).putInt(36 + pcm.size).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+            .putInt(rate).putInt(rate * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(pcm.size)
+        return h.array() + pcm
     }
 }
 
